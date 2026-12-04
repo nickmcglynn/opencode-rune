@@ -536,8 +536,8 @@ pub struct SideState {
     pub background_open: BackgroundOpen,
     /// Blocks an extra `⌘W` right after closing the side region's last tab from closing the session.
     pub close_guard: CloseTabGuard,
-    /// The side region's last tab, still drawn while closing it slides the region shut.
-    pub closing: closing::State,
+    /// Each region's last tab, drawn until its panel slides shut.
+    pub closing: closing::Regions,
     /// Active strip context menu (tab right-click menu or `+` launcher dropdown).
     pub menu: SideMenu,
     /// Each pane's tab strip scroll (by `SessionPane as usize`): what its handlers read, which a

@@ -19,7 +19,8 @@ fn pick_tab(host: &mut dyn TerminalSurfaceHost, wk: &str, id: &str, tx: &mut Tx)
 }
 
 fn close_tab(host: &mut dyn TerminalSurfaceHost, wk: &str, id: &str, tx: &mut Tx) {
-    ops::close_terminal_tab(host, wk, id, tx);
+    tx.instant();
+    ops::close_terminal_tab(host, wk, id);
 }
 
 fn new_tab(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) {

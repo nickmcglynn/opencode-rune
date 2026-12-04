@@ -17,7 +17,8 @@ use crate::width::bottom_height;
 pub fn bottom_has_candidate(host: &dyn PanelsHost) -> bool {
     let Some(id) = host.panel_session_id() else { return false };
     let side = host.side();
-    side.adding.iter().any(|n| n.session_id == id && n.pane == SessionPane::Bottom)
+    side.closing.held(id, SessionPane::Bottom).is_some()
+        || side.adding.iter().any(|n| n.session_id == id && n.pane == SessionPane::Bottom)
         || side.sessions.get(id).is_some_and(|s| {
             let tabs = &s.tab_state.tabs;
             tabs.all.iter().any(|k| session_tab_pane(tabs, k) == SessionPane::Bottom)
@@ -68,7 +69,9 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
             .adding
             .iter()
             .any(|n| n.session_id == reg.session_id && n.pane == SessionPane::Bottom);
-    if !has_bottom {
+    // Keep the outgoing dock mounted long enough to animate its height to zero, just as
+    // when it is hidden with its terminal still open (packages/app/src/session/screen.tsx).
+    if !has_bottom && crate::keys::closing_tab(host, reg, SessionPane::Bottom).is_none() {
         return None;
     }
     let open = bottom_open(host);

@@ -180,7 +180,10 @@ fn close(host: &mut dyn TerminalSurfaceHost, id: &str, tx: &mut Tx) {
         .find(|(_, w)| w.tabs.iter().any(|t| t.id == id))
         .map(|(k, _)| k.clone());
     match ws {
-        Some(ws) => ops::close_terminal_tab(host, &ws, id, tx),
+        Some(ws) => {
+            tx.instant();
+            ops::close_terminal_tab(host, &ws, id);
+        }
         None => host.close_side_tab(&panel_key(id), tx),
     }
 }

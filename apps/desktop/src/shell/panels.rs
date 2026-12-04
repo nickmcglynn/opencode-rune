@@ -444,8 +444,8 @@ impl App {
         open_side_new_tab(self, pane)
     }
 
-    pub fn dismiss_side_new_tab(&mut self, new_id: &str) {
-        dismiss_side_new_tab(self, new_id);
+    pub fn dismiss_side_new_tab(&mut self, new_id: &str, tx: &mut Tx) {
+        dismiss_side_new_tab(self, new_id, tx);
     }
 
     pub fn toggle_side_region(&mut self, tx: &mut Tx) {

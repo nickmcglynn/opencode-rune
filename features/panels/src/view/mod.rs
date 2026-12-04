@@ -11,7 +11,7 @@ use opencode_ui::palette::{Elevate as _, Pal};
 use crate::SessionPane;
 use crate::drag::note_zones;
 use crate::host::PanelsHost;
-use crate::keys::closing_side_entry;
+use crate::keys::closing_tab;
 use crate::resize::{ResizeEffect, ResizeEvent};
 use crate::state::{
     CloseTabGuardEvent, ResolvedRegion, SPLIT_MIN_H, resolve_side_region, session_side_mut, side_mounted, side_open,
@@ -155,7 +155,11 @@ fn side_region_in<H: PanelsHost + 'static>(
     // The slot clips what slides out of it, but lets the card's raised ring and shadow
     // ("--v2-elevation-raised", outside its box) show past its start edge while it is open or
     // still sliding shut, as Desktop's aside does; a slot at rest shut shows none.
-    let shown = col_open || cx.layout_size("side-region").is_some_and(|[w, _]| w > 0.5);
+    // The laid-out slot reaches its target (zero) before the painted edge does.
+    // Keep the outgoing body on that edge; otherwise it gets a separate unmount
+    // fade under the column's opacity track (packages/app/src/session/screen.tsx).
+    let closing = host.side().closing.side.session().is_some_and(|id| host.panel_session_id() == Some(id));
+    let shown = col_open || closing || cx.layout_with("side-region", |r| r[2] > 0.5).unwrap_or(false);
     let bleed = if shown { SIDE_BLEED } else { 0.0 };
     let mut clip = el().key("side-region-clip").pin(Some(-bleed), Some(0.0), Some(0.0), Some(0.0)).clip_soft(0.0);
 
@@ -275,7 +279,7 @@ fn region_body<H: PanelsHost + 'static>(
 
 fn visible_side_panes(host: &dyn PanelsHost, reg: &ResolvedRegion) -> &'static [SessionPane] {
     let has_split = !reg.pane_entries(SessionPane::Split).is_empty()
-        || closing_side_entry(host, reg, SessionPane::Split).is_some()
+        || closing_tab(host, reg, SessionPane::Split).is_some()
         || host
             .side()
             .adding

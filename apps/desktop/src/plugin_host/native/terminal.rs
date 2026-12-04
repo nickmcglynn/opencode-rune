@@ -196,9 +196,9 @@ fn session(ctx: &mut HostCtx<'_>, sid: &str, id: &str) -> Val {
     method(ctx, obj, "Close", move |_, _| {
         let (sid, id) = (s_close.clone(), i_close.clone());
         with_app("PtySession.Close", |app| {
-            app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+            app.later(Box::new(move |s: &mut App, _: &mut Tx| {
                 let wk = s.terminal_workspace_key_for_session(&sid);
-                s.close_terminal_tab(&wk, &id, tx);
+                s.close_terminal_tab(&wk, &id);
             }));
             Ok(())
         })?;
