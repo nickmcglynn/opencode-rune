@@ -89,23 +89,32 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
             .region(pane)
             .held_paint(&reg.view_session)
             .unwrap_or_else(|| col().w_full().grow(1.0).min_h(0.0))
-    } else if let Some(launcher) = shown_new {
-        let content = new_tab_view(host, p, reg, pane, pane_size.0);
-        closing.remember_paint(pane, &reg.session_id, &reg.view_session, &launcher.id, &content);
-        content
+    } else if shown_new.is_some() {
+        new_tab_view(host, p, reg, pane, pane_size.0)
     } else if let Some(selected) = pane_active.as_deref().and_then(|k| reg.entry(k)) {
         render_selected_panel(host, p, reg, pane, pane_size, env_scale, selected)
+    } else if !stored.all.is_empty() && routed_unlisted(host) {
+        // Desktop lists a restored tab hidden while its plugin loads the session's store (`btw/renderer.tsx`):
+        // no tab is drawn and the pane stays blank; the placeholder is for a strip that stores no tab.
+        col().key("side-pending").w_full().grow(1.0).min_h(0.0)
     } else {
-        closing.forget_paint(pane);
-        if !stored.all.is_empty() && routed_unlisted(host) {
-            // Desktop lists a restored tab hidden while its plugin loads the session's store (`btw/renderer.tsx`):
-            // no tab is drawn and the pane stays blank; the placeholder is for a strip that stores no tab.
-            col().key("side-pending").w_full().grow(1.0).min_h(0.0)
-        } else {
-            empty_pane_view(p)
-        }
+        empty_pane_view(p)
     };
 
+    let open = if pane == SessionPane::Bottom { bottom_open(host) } else { side_open(host) };
+    if open && let Some(key) = shown_new.map(|n| n.id.as_str()).or(pane_active.as_deref()) {
+        closing.remember_paint(pane, &reg.session_id, &reg.view_session, key, &content);
+    } else {
+        closing.forget_paint(pane);
+    }
+
+    // During a sidebar flight, let contents ride its moving edge (`screen.tsx`'s
+    // holdLandingWidth). Otherwise switch side tabs immediately inside a resizing pane.
+    let (bar, content) = if pane != SessionPane::Bottom && !host.side().edge_flight.is_flying() {
+        (bar.instant_changes(), content.instant_changes())
+    } else {
+        (bar, content)
+    };
     col()
         .key(format!("pane-{}", pane_slug(pane)))
         .w_full()
@@ -221,16 +230,12 @@ fn render_selected_panel(
         Some(g) => format!("panel-{}-{g}", selected.plugin),
         None => format!("panel-{}", selected.key),
     };
-    let content = col()
+    col()
         .key(content_key)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .child(panel_el);
-    if visible {
-        side.closing.remember_paint(pane, &reg.session_id, &reg.view_session, &selected.key, &content);
-    }
-    content
+        .child(panel_el)
 }
 
 /// A pane that shows nothing (`side-region.tsx`'s empty state): OpenCode's mark, 56 wide at 10%,

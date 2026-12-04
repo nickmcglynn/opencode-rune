@@ -123,12 +123,13 @@ pub fn poll_panels(host: &mut dyn PanelsHost, tx: &mut Tx) -> bool {
         let Some(sid) = region.session() else { continue };
         // A mutable slot access invalidates the panel and its plugin lists. The spring
         // needs no rebuild until the outgoing contents can be released.
-        let finished = region.due(host.clock()) || match region {
-            State::Hiding { .. } => host.panel_session_id() != Some(sid) || side_stored_open(host),
-            _ => !region_shut(host, sid, pane, None),
+        let clock = host.clock();
+        let still_shut = match region {
+            State::Hiding { .. } => host.panel_session_id() == Some(sid) && !side_stored_open(host),
+            _ => region_shut(host, sid, pane, None),
         };
-        if finished {
-            let effects = host.side_mut().closing.region_mut(pane).step(Event::Finished);
+        if region.finishes(clock, still_shut) {
+            let effects = host.side_mut().closing.region_mut(pane).step(Event::Frame { clock, still_shut });
             changed |= run_closing(effects, tx);
         }
     }
@@ -200,20 +201,24 @@ pub fn panels_ime(host: &mut dyn PanelsHost, ime: &Ime) -> bool {
     host.handle_panel_ime(ime)
 }
 
-pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let is_close_key = Bind::TabClose.matches_tx(ev, tx);
-
-    if host.side().close_guard.is_armed() {
-        let event = CloseTabGuardEvent::KeyDown { is_close: is_close_key };
-        let (next, effect) = host.side().close_guard.next(event);
-        if next != host.side().close_guard {
-            host.side_mut().close_guard.step(event);
-        }
-        if effect == CloseTabGuardEffect::Swallow {
-            return true;
-        }
+/// The composer receives keys directly when an emptied panel returns focus to it.
+pub fn guard_close_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &Tx) -> bool {
+    let guard = host.side().close_guard;
+    if !guard.is_armed() {
+        return false;
     }
+    let event = CloseTabGuardEvent::KeyDown { is_close: Bind::TabClose.matches_tx(ev, tx) };
+    let (next, effect) = guard.next(event);
+    if next != guard {
+        host.side_mut().close_guard.step(event);
+    }
+    effect == CloseTabGuardEffect::Swallow
+}
 
+pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if guard_close_key(host, ev, tx) {
+        return true;
+    }
     if ev.key == Key::Escape && host.side().menu.is_open() {
         tx.instant();
         host.side_mut().menu = SideMenu::Closed;
@@ -260,7 +265,7 @@ pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool
     }
 
     // 5. Side-region tab strip shortcuts when focus is in the side/bottom tab strip.
-    if is_close_key {
+    if Bind::TabClose.matches_tx(ev, tx) {
         let Some(sid) = host.panel_session_id().map(str::to_owned) else { return false };
         let pane = host.side().active_pane_focus;
         let pane_act = resolve_side_region(host).and_then(|reg| {
@@ -271,7 +276,7 @@ pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool
         if let Some(id) = shown_new_tab(host, &sid, pane, pane_act.as_deref()).map(|nt| nt.id.clone()) {
             release_pane_width_hold(host, pane);
             dismiss_side_new_tab(host, &id, tx);
-            if !side_open(host) && pane != SessionPane::Bottom {
+            if !side_open(host) {
                 host.side_mut().close_guard.step(CloseTabGuardEvent::Emptied);
             }
             return true;

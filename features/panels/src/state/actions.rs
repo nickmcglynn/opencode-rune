@@ -652,7 +652,7 @@ pub fn close_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
         set_side_open(side, shared, &sid, false);
         side.focus.blur();
     }
-    if (was_bottom_open || (close_side && was_pane != SessionPane::Bottom)) && let Some(entry) = entry {
+    if (was_bottom_open || (close_side && !host.narrow() && was_pane != SessionPane::Bottom)) && let Some(entry) = entry {
         let at = host.clock();
         let effects = host.side_mut().closing.start(sid, Tab::Panel(Box::new(entry)), at);
         run_closing(effects, tx);

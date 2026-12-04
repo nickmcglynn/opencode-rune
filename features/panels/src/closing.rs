@@ -1,5 +1,7 @@
 //! Keep a panel's contents drawn while it slides shut on `SIDE_SPRING`, then release them
-//! once the flight has come to rest.
+//! once the flight has come to rest. The official `packages/app/src/runtime/plugin/side-region.tsx`
+//! selects the empty placeholder immediately and has no close machine. Rune holds the
+//! last frame only when the panel itself is leaving, to avoid flashing that placeholder.
 
 use std::{cell::RefCell, time::Duration};
 
@@ -108,8 +110,7 @@ pub enum Event {
     Hidden { session_id: String, at: f64 },
     /// The region's last tab closed at `at`, and its panel started sliding shut.
     LastTabClosed { session_id: String, tab: Tab, paint: Option<Box<Paint>>, at: f64 },
-    /// The motion settled, a tab opened, or the window left the closing session.
-    Finished,
+    Frame { clock: f64, still_shut: bool },
 }
 
 #[derive(Debug, PartialEq)]
@@ -121,8 +122,8 @@ pub enum Effect {
 }
 
 impl State {
-    pub fn due(&self, clock: f64) -> bool {
-        matches!(self, State::Hiding { until, .. } | State::Sliding { until, .. } if clock >= *until)
+    pub fn finishes(&self, clock: f64, still_shut: bool) -> bool {
+        matches!(self, State::Hiding { until, .. } | State::Sliding { until, .. } if clock >= *until || !still_shut)
     }
 
     pub fn step(&mut self, event: Event) -> Vec<Effect> {
@@ -135,13 +136,11 @@ impl State {
                 *self = State::Sliding { session_id, tab, paint, until: at + SIDE_REST };
                 vec![Effect::WakeAfter(Duration::from_secs_f64(SIDE_REST))]
             }
-            Event::Finished => match self {
-                State::Hiding { .. } | State::Sliding { .. } => {
-                    *self = State::Idle;
-                    vec![Effect::Redraw]
-                }
-                _ => Vec::new(),
-            },
+            Event::Frame { clock, still_shut } if self.finishes(clock, still_shut) => {
+                *self = State::Idle;
+                vec![Effect::Redraw]
+            }
+            Event::Frame { .. } => Vec::new(),
         }
     }
 

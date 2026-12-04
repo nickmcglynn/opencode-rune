@@ -140,6 +140,10 @@ fn side_region_in<H: PanelsHost + 'static>(
     let w = side_width(host, laid_w);
 
     let col_open = on_session && side_open(host);
+    if !col_open {
+        host.side().closing.forget_paint(SessionPane::Side);
+        host.side().closing.forget_paint(SessionPane::Split);
+    }
     let slot_w = if col_open { w + 8.0 } else { 0.0 };
 
     let outer = el()
@@ -233,11 +237,13 @@ fn region_body<H: PanelsHost + 'static>(
     col_h: f32,
     env_scale: f32,
 ) -> El {
-    // A tab switch lands the contents at once. While the sidebar's flight moves the region's edge
-    // they glide with it instead (`App::toggle_sidebar`): what keeps to the start rides the edge,
-    // what keeps to the end stays, as Desktop's holdLandingWidth "blocks" does (`screen.tsx:171`).
-    let flying = host.side().edge_flight.is_flying();
     let panes = visible_side_panes(host, reg);
+    if !panes.contains(&SessionPane::Split) {
+        host.side().closing.forget_paint(SessionPane::Split);
+    }
+    if !panes.contains(&SessionPane::Side) {
+        host.side().closing.forget_paint(SessionPane::Side);
+    }
     let split_h = (col_h * (1.0 - split_ratio(host))).round();
 
     let mut body = col()
@@ -274,7 +280,9 @@ fn region_body<H: PanelsHost + 'static>(
         body = body.child(split_handle::<H>(col_h, split_h));
     }
 
-    if flying { body } else { body.instant_changes() }
+    // The pane frames and their rounded clip resize with the dock. Only their tab
+    // controls and plugin contents need instant tab switches (see `pane_box`).
+    body
 }
 
 fn visible_side_panes(host: &dyn PanelsHost, reg: &ResolvedRegion) -> &'static [SessionPane] {
