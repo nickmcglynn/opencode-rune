@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use rune::Tx;
 
-use crate::closing::Event as ClosingEvent;
+use crate::closing::Tab;
 use crate::host::PanelsHost;
 use crate::keys::run_closing;
 use crate::tabs::{
@@ -161,18 +161,56 @@ pub fn open_side_new_tab(host: &mut dyn PanelsHost, pane: SessionPane) -> String
     id
 }
 
-pub fn dismiss_side_new_tab(host: &mut dyn PanelsHost, new_id: &str) {
+pub fn dismiss_side_new_tab(host: &mut dyn PanelsHost, new_id: &str, tx: &mut Tx) {
     let Some(sid) = host.panel_session_id().map(str::to_owned) else { return };
-    host.side_mut().adding.retain(|n| n.id != new_id);
+    let Some(index) = host.side().adding.iter().position(|n| n.session_id == sid && n.id == new_id) else { return };
+    let entry = host.side_mut().adding.remove(index);
+    let pane = entry.pane;
     // Desktop's `dismiss` empties the region only when the strip holds no tab in any pane and
     // no New tab is left (`new-tab-machine.ts`); with a bottom tab the side region stays open.
-    let strip_empty = resolve_side_region(host).is_none_or(|r| r.strip.is_empty());
+    let reg = resolve_side_region(host);
+    let strip_empty = reg.as_ref().is_none_or(|r| r.strip.is_empty());
     let any_new = host.side().adding.iter().any(|n| n.session_id == sid);
-    if strip_empty && !any_new {
-        let shared = host.shared_side_panel();
-        let side = host.side_mut();
+    let close_side = strip_empty && !any_new && side_stored_open(host);
+    let close_bottom = pane == SessionPane::Bottom
+        && super::bottom_stored_open(host)
+        && reg.as_ref().is_none_or(|r| !r.strip.iter().any(|e| e.pane == pane))
+        && !host.side().adding.iter().any(|n| n.session_id == sid && n.pane == pane);
+    let slide_side = close_side && side_open(host);
+    let slide_bottom = close_bottom && super::bottom_open(host);
+    let shared = host.shared_side_panel();
+    let side = host.side_mut();
+    if close_side {
         set_side_open(side, shared, &sid, false);
+    }
+    if close_bottom {
+        side.sessions.entry(sid.clone()).or_default().bottom_open = false;
+    }
+    if (close_side && side.active_pane_focus != SessionPane::Bottom)
+        || (close_bottom && side.active_pane_focus == SessionPane::Bottom)
+    {
+        // An emptied region returns focus just like the toggle (`panels.tsx`'s `emptied`).
+        if side.focus.is_focused() {
+            tx.return_focus("prompt", tx.focus_visible());
+        }
         side.focus.blur();
+    }
+    if matches!(side.new_tab_focus, NewTabFocus::Requested { pane: focused, .. } if focused == pane)
+        && !side.adding.iter().any(|n| n.session_id == sid && n.pane == pane)
+    {
+        side.new_tab_focus = NewTabFocus::Idle;
+    }
+    if slide_side || slide_bottom {
+        tx.animated();
+    }
+    let slide_launcher = if pane == SessionPane::Bottom { slide_bottom } else { slide_side };
+    if slide_launcher {
+        let at = host.clock();
+        let effects = host.side_mut().closing.start(sid, Tab::Launcher(entry), at);
+        run_closing(effects, tx);
+    } else if !slide_side && !slide_bottom {
+        // A launcher with other tabs left closes its gap immediately, like a regular tab.
+        tx.instant();
     }
 }
 
@@ -184,6 +222,7 @@ pub fn toggle_side_region(host: &mut dyn PanelsHost, tx: &mut Tx) {
     let was_open = side_stored_open(host);
     let shared = host.shared_side_panel();
     if was_open {
+        let at = side_open(host).then(|| host.clock());
         // Closing gives focus back to the prompt when it was in the region (`panels.tsx`
         // `toggle`'s `giveBackFocus`), rather than to nothing.
         // The toggle in the region's strip belongs to the session: its focus goes to the header's
@@ -198,6 +237,10 @@ pub fn toggle_side_region(host: &mut dyn PanelsHost, tx: &mut Tx) {
             set_side_open(side, shared, &sid, false);
             side.focus.blur();
             side.new_tab_focus = NewTabFocus::Idle;
+            if let Some(at) = at {
+                let effects = side.closing.side.step(crate::closing::Event::Hidden { session_id: sid, at });
+                run_closing(effects, tx);
+            }
         }
         host.blur_panel_fields();
         return;
@@ -594,38 +637,38 @@ pub fn close_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
     let strip_empty = next_reg.as_ref().is_none_or(|r| r.strip.is_empty());
     let side_new = host.side().adding.iter().any(|n| n.session_id == sid && n.pane != SessionPane::Bottom);
     let any_bottom = next_reg.as_ref().is_some_and(|r| r.strip.iter().any(|e| e.pane == SessionPane::Bottom));
-    if was_pane == SessionPane::Bottom && !any_bottom {
+    let close_bottom = was_pane == SessionPane::Bottom && !any_bottom;
+    let was_bottom_open = close_bottom && super::bottom_open(host);
+    let close_side = strip_empty && !side_new && side_stored_open(host);
+    if close_bottom {
         let side = host.side_mut();
         side.sessions.entry(sid.clone()).or_default().bottom_open = false;
         side.adding.retain(|n| !(n.session_id == sid && n.pane == SessionPane::Bottom));
         side.focus.blur();
     }
-    if strip_empty && !side_new && side_stored_open(host) {
-        // The side region slides shut on its spring; restore animation in case the closing tab's
-        // provider requested `tx.instant()`, and keep the closed tab on screen until it lands.
-        tx.animated();
-        let at = host.clock();
+    if close_side {
         let shared = host.shared_side_panel();
-        let effects = {
-            let side = host.side_mut();
-            set_side_open(side, shared, &sid, false);
-            side.focus.blur();
-            entry
-                .filter(|_| was_pane != SessionPane::Bottom)
-                .map(|entry| side.closing.step(ClosingEvent::LastTabClosed { session_id: sid, entry: Box::new(entry), at }))
-        };
-        if let Some(effects) = effects {
-            run_closing(effects, tx);
-        }
-        host.on_side_visibility_changed();
-        return;
+        let side = host.side_mut();
+        set_side_open(side, shared, &sid, false);
+        side.focus.blur();
     }
-    if was_pane == SessionPane::Bottom {
+    if (was_bottom_open || (close_side && !host.narrow() && was_pane != SessionPane::Bottom)) && let Some(entry) = entry {
+        let at = host.clock();
+        let effects = host.side_mut().closing.start(sid, Tab::Panel(Box::new(entry)), at);
+        run_closing(effects, tx);
+    }
+    if close_side || close_bottom {
+        // A provider may have requested an instant update while closing its tab.
+        tx.animated();
         host.on_side_visibility_changed();
         return;
     }
     // Remaining tabs close the gap at once (docs/kit-design.md: immediate).
     tx.instant();
+    if was_pane == SessionPane::Bottom {
+        host.on_side_visibility_changed();
+        return;
+    }
     let next_focus = next_reg
         .as_ref()
         .and_then(|r| r.active.as_deref())

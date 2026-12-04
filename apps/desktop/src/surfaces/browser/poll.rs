@@ -9,6 +9,7 @@ use rune::time::Instant;
 
 use super::PLUGIN;
 use crate::App;
+use crate::panels::closing::State as PanelClosing;
 use crate::panels::{SESSION_PANES, SessionPane, SessionTabs, panel_key, split_panel_key};
 
 /// Grace window matching `features/panels/src/view/mod.rs::CLOSE_FADE` (400 ms) so closing
@@ -483,14 +484,16 @@ impl App {
         // Fast read-only exit: avoid dirtying `Tracked<BrowserPane>` when nothing changed.
         {
             let vis = &self.workspace_panes.browser.visibility;
-            let side_closing = self.kernel.slots.get(&crate::panels::SIDE).closing.session().is_some();
+            let closing = &self.kernel.slots.get(&crate::panels::SIDE).closing;
+            let holds_tab = matches!(closing.side, PanelClosing::Sliding { .. })
+                || matches!(closing.bottom, PanelClosing::Sliding { .. });
             let same_track = matches!(
                 &vis.track,
                 PaneTrack::Observed { session_id: prev_sid, panes: prev_panes, visible: prev_vis, visible_panes: prev_vp }
                     if *prev_sid == session_id && *prev_panes == panes && *prev_vis == current && *prev_vp == current_panes
             );
             if matches!(vis.slide, CloseSlide::Idle)
-                && !side_closing
+                && !holds_tab
                 && same_track
                 && self.workspace_panes.browser.host.visible_tabs() == current.as_slice()
             {
@@ -526,7 +529,7 @@ impl App {
         if !hard_hidden && let Some(sid) = self.panel_session_id() {
             let side = self.kernel.slots.get(&crate::panels::SIDE);
             for pane in SESSION_PANES {
-                if let Some(entry) = side.closing.held(sid, pane)
+                if let Some(entry) = side.closing.held_panel(sid, pane)
                     && entry.plugin == PLUGIN
                     && let Ok(id) = entry.tab.id.parse::<u64>()
                     && self.workspace_panes.browser.host.tab(id).is_some()

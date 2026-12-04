@@ -370,8 +370,8 @@ impl App {
         select_adjacent_terminal_tab(self, ws_key, offset, tx)
     }
 
-    pub fn close_terminal_tab(&mut self, ws_key: &str, tab_id: &str, tx: &mut Tx) {
-        close_terminal_tab(self, ws_key, tab_id, tx);
+    pub fn close_terminal_tab(&mut self, ws_key: &str, tab_id: &str) {
+        close_terminal_tab(self, ws_key, tab_id);
     }
 
     pub fn new_terminal_in(&mut self, ws_key: &str) -> Option<String> {

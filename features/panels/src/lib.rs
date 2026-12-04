@@ -28,7 +28,7 @@ use rune::{El, Icon, Tx};
 use opencode_ui::palette::Pal;
 
 pub use host::{PanelChrome, PanelsHost};
-pub use keys::{closing_side_entry, panels_ime, panels_key, poll_panels, select_adjacent_side_tab};
+pub use keys::{closing_side_entry, guard_close_key, panels_ime, panels_key, poll_panels, select_adjacent_side_tab};
 pub use opencode_runtime::DockPlacement;
 pub use state::{
     BackgroundOpen, BackgroundOpenEvent, CloseTabGuard, CloseTabGuardEffect, CloseTabGuardEvent, EdgeFlight,

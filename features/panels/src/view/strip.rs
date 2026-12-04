@@ -571,12 +571,7 @@ fn on_mouse_dismiss_new_tab(
 ) {
     let event = if pointer { WidthHoldEvent::MouseClose(meta.clone()) } else { WidthHoldEvent::Release };
     host.side_mut().width_holds[pane as usize].step(event);
-    dismiss_side_new_tab(host, nid);
-    if crate::side_open(host) {
-        tx.instant();
-    } else {
-        tx.animated();
-    }
+    dismiss_side_new_tab(host, nid, tx);
 }
 
 fn on_open_new_tab(host: &mut dyn PanelsHost, pane: SessionPane, tx: &mut Tx) {

@@ -6,8 +6,9 @@ use std::hash::{Hash, Hasher};
 use rune::{Color, El, col, el, text};
 use opencode_ui::palette::Pal;
 
+use crate::closing::Tab;
 use crate::host::PanelsHost;
-use crate::keys::closing_side_entry;
+use crate::keys::closing_tab;
 use crate::menus::new_tab_view;
 use crate::state::{NewTabEntry, ResolvedEntry, ResolvedRegion, bottom_open, live_new_tabs, routed_unlisted, shown_new_tab, side_open};
 use crate::tabs::SessionTabs;
@@ -36,12 +37,21 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
     let stored_state = host.side().sessions.get(&reg.session_id);
     let stored = stored_state.map_or(&empty_tabs, |st| &st.tab_state.tabs);
     let preview_key = stored_state.and_then(|st| st.tab_state.preview.as_deref());
-    let held = closing_side_entry(host, reg, pane);
-    let pane_active = held.map(|e| e.key.clone()).or_else(|| reg.pane_active(pane, stored));
-    let shown_new = shown_new_tab(host, &reg.session_id, pane, pane_active.as_deref());
-    let live_new = live_new_tabs(host, &reg.session_id, pane, pane_active.as_deref());
+    let held = closing_tab(host, reg, pane);
+    let held_panel = match held {
+        Some(Tab::Panel(entry)) => Some(entry.as_ref()),
+        _ => None,
+    };
+    let held_launcher = match held {
+        Some(Tab::Launcher(entry)) => Some(entry),
+        _ => None,
+    };
+    let pane_active = held_panel.map(|e| e.key.clone()).or_else(|| reg.pane_active(pane, stored));
+    let shown_new = held_launcher.or_else(|| shown_new_tab(host, &reg.session_id, pane, pane_active.as_deref()));
+    let mut live_new = live_new_tabs(host, &reg.session_id, pane, pane_active.as_deref());
+    live_new.extend(held_launcher);
     let mut entries = reg.pane_entries(pane);
-    entries.extend(held);
+    entries.extend(held_panel);
 
     let reserve_toggle = reserve_toggle && !host.stage_active();
     let bar_hash = compute_bar_hash(
@@ -72,9 +82,16 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
         )
     });
 
-    let content = if shown_new.is_some() {
+    let closing = &host.side().closing;
+    let content = if held.is_some() {
+        // The provider or launcher may no longer be live. Keep the last view on the slide.
+        closing
+            .region(pane)
+            .held_paint(&reg.view_session)
+            .unwrap_or_else(|| col().w_full().grow(1.0).min_h(0.0))
+    } else if shown_new.is_some() {
         new_tab_view(host, p, reg, pane, pane_size.0)
-    } else if let Some(selected) = held.or_else(|| pane_active.as_deref().and_then(|k| reg.entry(k))) {
+    } else if let Some(selected) = pane_active.as_deref().and_then(|k| reg.entry(k)) {
         render_selected_panel(host, p, reg, pane, pane_size, env_scale, selected)
     } else if !stored.all.is_empty() && routed_unlisted(host) {
         // Desktop lists a restored tab hidden while its plugin loads the session's store (`btw/renderer.tsx`):
@@ -84,6 +101,20 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
         empty_pane_view(p)
     };
 
+    let open = if pane == SessionPane::Bottom { bottom_open(host) } else { side_open(host) };
+    if open && let Some(key) = shown_new.map(|n| n.id.as_str()).or(pane_active.as_deref()) {
+        closing.remember_paint(pane, &reg.session_id, &reg.view_session, key, &content);
+    } else {
+        closing.forget_paint(pane);
+    }
+
+    // During a sidebar flight, let contents ride its moving edge (`screen.tsx`'s
+    // holdLandingWidth). Otherwise switch side tabs immediately inside a resizing pane.
+    let (bar, content) = if pane != SessionPane::Bottom && !host.side().edge_flight.is_flying() {
+        (bar.instant_changes(), content.instant_changes())
+    } else {
+        (bar, content)
+    };
     col()
         .key(format!("pane-{}", pane_slug(pane)))
         .w_full()

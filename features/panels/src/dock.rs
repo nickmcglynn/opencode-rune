@@ -17,7 +17,8 @@ use crate::width::bottom_height;
 pub fn bottom_has_candidate(host: &dyn PanelsHost) -> bool {
     let Some(id) = host.panel_session_id() else { return false };
     let side = host.side();
-    side.adding.iter().any(|n| n.session_id == id && n.pane == SessionPane::Bottom)
+    side.closing.held(id, SessionPane::Bottom).is_some()
+        || side.adding.iter().any(|n| n.session_id == id && n.pane == SessionPane::Bottom)
         || side.sessions.get(id).is_some_and(|s| {
             let tabs = &s.tab_state.tabs;
             tabs.all.iter().any(|k| session_tab_pane(tabs, k) == SessionPane::Bottom)
@@ -57,18 +58,20 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
     p: &Pal,
     cx: &mut Cx<H>,
 ) -> Option<El> {
-    if host.active_session_id().is_none() || host.settings_open() {
+    let Some(reg) = reg.filter(|_| host.active_session_id().is_some() && !host.settings_open()) else {
+        host.side().closing.forget_paint(SessionPane::Bottom);
         return None;
-    }
-
-    let reg = reg?;
+    };
     let has_bottom = !reg.pane_entries(SessionPane::Bottom).is_empty()
         || host
             .side()
             .adding
             .iter()
             .any(|n| n.session_id == reg.session_id && n.pane == SessionPane::Bottom);
-    if !has_bottom {
+    // The official `packages/app/src/session/screen.tsx` hides the dock or unmounts it
+    // when empty. Rune slides it shut; unmounting now would drop the contents mid-slide.
+    if !has_bottom && crate::keys::closing_tab(host, reg, SessionPane::Bottom).is_none() {
+        host.side().closing.forget_paint(SessionPane::Bottom);
         return None;
     }
     let open = bottom_open(host);

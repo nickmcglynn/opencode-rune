@@ -7,13 +7,13 @@ use opencode_ui::keymap::Bind;
 use rune::{Ime, Key, KeyEvent, Tx};
 
 use crate::SessionPane;
-use crate::closing::{Effect, Event};
+use crate::closing::{Effect, Event, State, Tab};
 use crate::host::PanelsHost;
 use crate::state::{
     CloseTabGuardEffect, CloseTabGuardEvent, EdgeFlightEffect, EdgeFlightEvent, ResolvedEntry, ResolvedRegion,
     SideMenu, adopt_child_strip, all_panels, bottom_open, close_side_tab, dismiss_side_new_tab, open_side_new_tab,
     release_pane_width_hold, reopen_closed_side_tab, resolve_side_region, routed_unlisted, select_side_tab, shown_new_tab,
-    side_open, sync_empty_side,
+    side_open, side_stored_open, sync_empty_side,
     toggle_bottom_region, toggle_side_region,
 };
 use crate::tabs::{SessionTabs, panel_key};
@@ -47,12 +47,22 @@ pub fn closing_side_entry<'a>(
     reg: &ResolvedRegion,
     pane: SessionPane,
 ) -> Option<&'a ResolvedEntry> {
-    let held = host.side().closing.held(&reg.session_id, pane)?;
-    side_region_shut(host, &reg.session_id, Some(reg)).then_some(held)
+    match closing_tab(host, reg, pane)? {
+        Tab::Panel(entry) => Some(entry),
+        Tab::Launcher(_) => None,
+    }
 }
 
-/// `sid`'s side region is shut with nothing in it: no side tab, and no New tab on its way.
-fn side_region_shut(host: &dyn PanelsHost, sid: &str, reg: Option<&ResolvedRegion>) -> bool {
+pub(crate) fn closing_tab<'a>(host: &'a dyn PanelsHost, reg: &ResolvedRegion, pane: SessionPane) -> Option<&'a Tab> {
+    let held = host.side().closing.held(&reg.session_id, pane)?;
+    region_shut(host, &reg.session_id, pane, Some(reg)).then_some(held)
+}
+
+/// The region still belongs to this session and has neither a real tab nor a New tab.
+fn region_shut(host: &dyn PanelsHost, sid: &str, pane: SessionPane, reg: Option<&ResolvedRegion>) -> bool {
+    if host.panel_session_id() != Some(sid) {
+        return false;
+    }
     let resolved;
     let reg = match reg {
         Some(r) => Some(r),
@@ -61,10 +71,11 @@ fn side_region_shut(host: &dyn PanelsHost, sid: &str, reg: Option<&ResolvedRegio
             resolved.as_deref()
         }
     };
-    host.panel_session_id() == Some(sid)
-        && !side_open(host)
-        && reg.is_none_or(|r| r.strip.iter().all(|e| e.pane == SessionPane::Bottom))
-        && !host.side().adding.iter().any(|n| n.session_id == sid && n.pane != SessionPane::Bottom)
+    let bottom = pane == SessionPane::Bottom;
+    let open = if bottom { bottom_open(host) } else { side_open(host) };
+    let in_region = |p| (p == SessionPane::Bottom) == bottom;
+    !open && reg.is_none_or(|r| !r.strip.iter().any(|e| in_region(e.pane)))
+        && !host.side().adding.iter().any(|n| n.session_id == sid && in_region(n.pane))
 }
 
 pub(crate) fn run_closing(effects: Vec<Effect>, tx: &mut Tx) -> bool {
@@ -107,11 +118,20 @@ pub fn poll_panels(host: &mut dyn PanelsHost, tx: &mut Tx) -> bool {
             changed = true;
         }
     }
-    if let Some(sid) = host.side().closing.session().map(str::to_owned) {
-        let shut = side_region_shut(host, &sid, None);
+    for pane in [SessionPane::Side, SessionPane::Bottom] {
+        let region = host.side().closing.region(pane);
+        let Some(sid) = region.session() else { continue };
+        // A mutable slot access invalidates the panel and its plugin lists. The spring
+        // needs no rebuild until the outgoing contents can be released.
         let clock = host.clock();
-        let effects = host.side_mut().closing.step(Event::Frame { clock, shut });
-        changed |= run_closing(effects, tx);
+        let still_shut = match region {
+            State::Hiding { .. } => host.panel_session_id() == Some(sid) && !side_stored_open(host),
+            _ => region_shut(host, sid, pane, None),
+        };
+        if region.finishes(clock, still_shut) {
+            let effects = host.side_mut().closing.region_mut(pane).step(Event::Frame { clock, still_shut });
+            changed |= run_closing(effects, tx);
+        }
     }
     let has_stored_tabs = host
         .panel_session_id()
@@ -181,20 +201,24 @@ pub fn panels_ime(host: &mut dyn PanelsHost, ime: &Ime) -> bool {
     host.handle_panel_ime(ime)
 }
 
-pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let is_close_key = Bind::TabClose.matches_tx(ev, tx);
-
-    if host.side().close_guard.is_armed() {
-        let event = CloseTabGuardEvent::KeyDown { is_close: is_close_key };
-        let (next, effect) = host.side().close_guard.next(event);
-        if next != host.side().close_guard {
-            host.side_mut().close_guard.step(event);
-        }
-        if effect == CloseTabGuardEffect::Swallow {
-            return true;
-        }
+/// The composer receives keys directly when an emptied panel returns focus to it.
+pub fn guard_close_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &Tx) -> bool {
+    let guard = host.side().close_guard;
+    if !guard.is_armed() {
+        return false;
     }
+    let event = CloseTabGuardEvent::KeyDown { is_close: Bind::TabClose.matches_tx(ev, tx) };
+    let (next, effect) = guard.next(event);
+    if next != guard {
+        host.side_mut().close_guard.step(event);
+    }
+    effect == CloseTabGuardEffect::Swallow
+}
 
+pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if guard_close_key(host, ev, tx) {
+        return true;
+    }
     if ev.key == Key::Escape && host.side().menu.is_open() {
         tx.instant();
         host.side_mut().menu = SideMenu::Closed;
@@ -241,7 +265,7 @@ pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool
     }
 
     // 5. Side-region tab strip shortcuts when focus is in the side/bottom tab strip.
-    if is_close_key {
+    if Bind::TabClose.matches_tx(ev, tx) {
         let Some(sid) = host.panel_session_id().map(str::to_owned) else { return false };
         let pane = host.side().active_pane_focus;
         let pane_act = resolve_side_region(host).and_then(|reg| {
@@ -249,14 +273,11 @@ pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool
             let stored = host.side().sessions.get(&sid).map_or(&empty, |s| &s.tab_state.tabs);
             reg.pane_active(pane, stored)
         });
-        if let Some(nt) = shown_new_tab(host, &sid, pane, pane_act.as_deref()).cloned() {
+        if let Some(id) = shown_new_tab(host, &sid, pane, pane_act.as_deref()).map(|nt| nt.id.clone()) {
             release_pane_width_hold(host, pane);
-            dismiss_side_new_tab(host, &nt.id);
+            dismiss_side_new_tab(host, &id, tx);
             if !side_open(host) {
-                tx.animated();
                 host.side_mut().close_guard.step(CloseTabGuardEvent::Emptied);
-            } else {
-                tx.instant();
             }
             return true;
         }

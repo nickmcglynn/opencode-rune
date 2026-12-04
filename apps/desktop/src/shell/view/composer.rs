@@ -308,6 +308,9 @@ impl ComposerHost for App {
         true
     }
     fn composer_on_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if crate::panels::guard_close_key(self, ev, tx) {
+            return true;
+        }
         crate::tab_hints::key_down(self, ev, tx);
         // editor.tsx:343, 387-395: on touch, Return writes a line and Mod+Return submits (never stops).
         if ev.key == Key::Enter && self.composer_docked_actions() && !self.composer.is_composing() {

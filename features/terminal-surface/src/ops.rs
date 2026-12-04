@@ -215,7 +215,9 @@ fn adjacent_key(order: &[&str], current: Option<&str>, offset: i32) -> Option<St
 }
 
 /// Removes terminal `tab_id` and ends its shell; its tab has left, or leaves, the strip.
-pub fn close_terminal_tab(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_id: &str, tx: &mut Tx) {
+/// The caller owns panel motion (packages/app/src/shell/panel-motion.ts); deferred PTY cleanup
+/// must not snap a panel that's sliding shut.
+pub fn close_terminal_tab(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_id: &str) {
     if let Some(ws) = host.terminal_mut().workspaces.get_mut(ws_key)
         && let Some(idx) = ws.tabs.iter().position(|t| t.id == tab_id)
     {
@@ -236,7 +238,6 @@ pub fn close_terminal_tab(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_
         host.spawn_job(TerminalJob::Remove { pty_id: tab_id.to_owned() });
     }
 
-    tx.instant();
     persist::queue_terminal_save(host);
 }
 
